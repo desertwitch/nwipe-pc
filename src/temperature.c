@@ -16,17 +16,12 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
  */
 
-// #define _LARGEFILE64_SOURCE
-// #define _FILE_OFFSET_BITS 64
-#define _BSD_SOURCE
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 #include <errno.h>
 #include <dirent.h>
-#include <sys/time.h>
 
 #include "nwipe.h"
 #include "context.h"
@@ -219,12 +214,6 @@ int nwipe_init_temperature( nwipe_context_t* c )
     return 0;
 }
 
-float timedifference_msec( struct timeval tv_start, struct timeval tv_end )
-{
-    /* helper function for time measurement in msec */
-    return ( tv_end.tv_sec - tv_start.tv_sec ) * 1000.0f + ( tv_end.tv_usec - tv_start.tv_usec ) / 1000.0f;
-}
-
 void* nwipe_update_temperature_thread( void* ptr )
 {
     int i;
@@ -240,7 +229,7 @@ void* nwipe_update_temperature_thread( void* ptr )
     nwipe_misc_thread_data = nwipe_thread_data_ptr->nwipe_misc_thread_data;
 
     /* mark start second of update */
-    time_t nwipe_timemark = time( NULL );
+    time_t nwipe_timemark = nwipe_monotonic_now_seconds();
 
     /* update immediately on entry to thread */
     for( i = 0; i < nwipe_misc_thread_data->nwipe_enumerated; i++ )
@@ -256,9 +245,9 @@ void* nwipe_update_temperature_thread( void* ptr )
     {
         /* Update all drive/s but never repeat checking the
          * set of drive/s faster than once every 2 seconds */
-        if( time( NULL ) > ( nwipe_timemark + 1 ) )
+        if( nwipe_monotonic_now_seconds() > ( nwipe_timemark + 1 ) )
         {
-            nwipe_timemark = time( NULL );
+            nwipe_timemark = nwipe_monotonic_now_seconds();
 
             for( i = 0; i < nwipe_misc_thread_data->nwipe_enumerated; i++ )
             {
@@ -302,20 +291,21 @@ void nwipe_update_temperature( nwipe_context_t* c )
     char temperature[256];
     FILE* fptr;
     int idx;
-    int result;
-    struct timeval tv_start;
-    struct timeval tv_end;
+    uint64_t start_ns;
     float delta_t;
 
     /* avoid being called more often than 1x per 60 seconds */
-    time_t nwipe_time_now = time( NULL );
-    if( nwipe_time_now - c->temp1_time < 60 )
+    /* Monotonic clock: with time(), setting the system clock back would stop temperature
+     * updates until the clock caught up. temp1_time == 0 means never checked; test it
+     * explicitly because the monotonic clock may be under 60 seconds just after boot. */
+    time_t nwipe_time_now = nwipe_monotonic_now_seconds();
+    if( c->temp1_time != 0 && nwipe_time_now - c->temp1_time < 60 )
     {
         return;
     }
 
     /* measure time it takes to get the temperatures */
-    gettimeofday( &tv_start, 0 );
+    start_ns = nwipe_monotonic_now_nanoseconds();
 
     /* try to get temperatures from hwmon, standard */
     if( c->templ_has_hwmon_data == 1 )
@@ -331,17 +321,25 @@ void nwipe_update_temperature( nwipe_context_t* c )
             if( ( fptr = fopen( path, "r" ) ) != NULL )
             {
                 /* Acquire data until we reach a newline */
-                result = fscanf( fptr, "%[^\n]", temperature );
-
-                /* Convert numeric ascii to binary integer */
-                *( temperature_pcontext[idx] ) = atoi( temperature );
-
-                /* Divide by 1000 to get degrees celsius */
-                *( temperature_pcontext[idx] ) = *( temperature_pcontext[idx] ) / 1000;
-
-                if( nwipe_options.verbose )
+                if( fgets( temperature, sizeof( temperature ), fptr ) != NULL )
                 {
-                    nwipe_log( NWIPE_LOG_NOTICE, "hwmon: %s %dC", path, *( temperature_pcontext[idx] ) );
+                    /* Convert numeric ascii to binary integer */
+                    *( temperature_pcontext[idx] ) = atoi( temperature );
+
+                    /* Divide by 1000 to get degrees celsius */
+                    *( temperature_pcontext[idx] ) = *( temperature_pcontext[idx] ) / 1000;
+
+                    if( nwipe_options.verbose )
+                    {
+                        nwipe_log( NWIPE_LOG_NOTICE, "hwmon: %s %dC", path, *( temperature_pcontext[idx] ) );
+                    }
+                }
+                else
+                {
+                    if( nwipe_options.verbose )
+                    {
+                        nwipe_log( NWIPE_LOG_NOTICE, "hwmon: Unable to read %s", path );
+                    }
                 }
 
                 fclose( fptr );
@@ -383,10 +381,9 @@ void nwipe_update_temperature( nwipe_context_t* c )
     /* Update the time stamp that records when we checked the temperature,
      * this is used by the GUI to check temperatures periodically, typically
      * every 60 seconds */
-    c->temp1_time = time( NULL );
+    c->temp1_time = nwipe_monotonic_now_seconds();
 
-    gettimeofday( &tv_end, 0 );
-    delta_t = timedifference_msec( tv_start, tv_end );
+    delta_t = (float) ( nwipe_monotonic_now_nanoseconds() - start_ns ) / 1000000.0f;
     if( nwipe_options.verbose )
     {
         nwipe_log( NWIPE_LOG_NOTICE, "get temperature for %s took %f ms", c->device_name, delta_t );

@@ -17,12 +17,11 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
  */
 
-#define _POSIX_C_SOURCE 200809L
-
 #include "nwipe.h"
 #include "prng.h"
 #include "context.h"
 #include "logging.h"
+#include "miscellaneous.h"
 
 #include "mt19937ar-cok/mt19937ar-cok.h"
 #include "isaac_rand/isaac_rand.h"
@@ -330,7 +329,7 @@ int nwipe_add_lagg_fibonacci_prng_read( NWIPE_PRNG_READ_SIGNATURE )
     const size_t remain = count % SIZE_OF_ADD_LAGG_FIBONACCI_PRNG;
     if( remain > 0 )
     {
-        unsigned char temp_output[16];  // Temporary buffer for the last block
+        unsigned char temp_output[SIZE_OF_ADD_LAGG_FIBONACCI_PRNG];  // Temporary buffer for the last block
         add_lagg_fibonacci_genrand_uint256_to_buf( (add_lagg_fibonacci_state_t*) *state, temp_output );
 
         // Copy the remaining bytes
@@ -356,7 +355,7 @@ int nwipe_xoroshiro256_prng_read( NWIPE_PRNG_READ_SIGNATURE )
     const size_t remain = count % SIZE_OF_XOROSHIRO256_PRNG;
     if( remain > 0 )
     {
-        unsigned char temp_output[16];  // Temporary buffer for the last block
+        unsigned char temp_output[SIZE_OF_XOROSHIRO256_PRNG];  // Temporary buffer for the last block
         xoroshiro256_genrand_uint256_to_buf( (xoroshiro256_state_t*) *state, temp_output );
 
         // Copy the remaining bytes
@@ -815,17 +814,10 @@ int nwipe_aes_ctr_prng_read( NWIPE_PRNG_READ_SIGNATURE )
  * PRNG benchmark / auto-selection core
  * ---------------------------------------------------------------------- */
 
-static double nwipe_prng_monotonic_seconds( void )
-{
-    struct timespec ts;
-    clock_gettime( CLOCK_MONOTONIC, &ts );
-    return (double) ts.tv_sec + (double) ts.tv_nsec / 1000000000.0;
-}
-
 /* einfacher LCG zum Seed-Befüllen – nur für Benchmark, kein Kryptokram */
 static void nwipe_prng_make_seed( unsigned char* seed, size_t len )
 {
-    unsigned long t = (unsigned long) time( NULL );
+    unsigned long t = (unsigned long) nwipe_monotonic_now_nanoseconds();
     unsigned long x = ( t ^ 0xA5A5A5A5UL ) + (unsigned long) (uintptr_t) seed;
 
     for( size_t i = 0; i < len; i++ )
@@ -934,7 +926,7 @@ static void nwipe_prng_bench_one( const nwipe_prng_t* prng,
         return;
     }
 
-    const double t0 = nwipe_prng_monotonic_seconds();
+    const double t0 = nwipe_monotonic_now_seconds_f();
     double now = t0;
 
     if( live && live->enabled && live->is_tty )
@@ -953,7 +945,7 @@ static void nwipe_prng_bench_one( const nwipe_prng_t* prng,
         }
 
         out->bytes += (unsigned long long) io_block;
-        now = nwipe_prng_monotonic_seconds();
+        now = nwipe_monotonic_now_seconds_f();
 
         /* rotate cursor while running */
         nwipe_prng_live_tick_if_due( live, now );
@@ -994,7 +986,7 @@ int nwipe_prng_benchmark_all_live( double seconds_per_prng,
     live.enabled = ( live_print ? 1 : 0 );
     live.is_tty = ( live.enabled ? ( isatty( fileno( stdout ) ) ? 1 : 0 ) : 0 );
     live.spin_idx = 0;
-    live.last_tick = nwipe_prng_monotonic_seconds();
+    live.last_tick = nwipe_monotonic_now_seconds_f();
     snprintf( live.msg, sizeof( live.msg ), "Testing PRNG performance" );
 
     for( size_t i = 0; i < max; i++ )
@@ -1010,7 +1002,7 @@ int nwipe_prng_benchmark_all_live( double seconds_per_prng,
             {
                 /* single status line with spinner showing current PRNG */
                 nwipe_prng_live_set_msg_for_prng( &live, prng );
-                live.last_tick = nwipe_prng_monotonic_seconds();
+                live.last_tick = nwipe_monotonic_now_seconds_f();
                 nwipe_prng_live_render_spinner( &live, /*advance=*/0 );
             }
         }

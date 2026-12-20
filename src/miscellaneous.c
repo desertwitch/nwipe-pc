@@ -19,14 +19,6 @@
  *
  */
 
-#ifndef _DEFAULT_SOURCE
-#define _DEFAULT_SOURCE
-#endif
-
-#ifndef _POSIX_SOURCE
-#define _POSIX_SOURCE
-#endif
-
 #include <stdio.h>
 #include "nwipe.h"
 #include "context.h"
@@ -38,6 +30,7 @@
 #include <unistd.h>
 #include <limits.h>
 #include <errno.h>
+#include <time.h>
 #include <ctype.h>  // for isspace()
 #include <stddef.h>  // for NULL
 
@@ -119,7 +112,7 @@ u64 str_ascii_number_to_ll( char* str )
                 /* Find the end of the number */
                 if( str[idx] >= '0' && str[idx] <= '9' )
                 {
-                    if( idx2 < sizeof( number_copy ) - 1 )
+                    if( (size_t) idx2 < sizeof( number_copy ) - 1 )
                     {
                         number_copy[idx2++] = str[idx++];
                     }
@@ -189,36 +182,15 @@ void Determine_C_B_nomenclature( u64 qty, char* result, int result_array_size )
     }
 }
 
+/* Convert binary seconds into binary hours, minutes and seconds */
 void convert_seconds_to_hours_minutes_seconds( u64 total_seconds, int* hours, int* minutes, int* seconds )
 {
-    /* Convert binary seconds into binary hours, minutes and seconds */
-
-    if( total_seconds % 60 )
-    {
-        *minutes = total_seconds / 60;
-
-        *seconds = total_seconds - ( *minutes * 60 );
-    }
-    else
-    {
-        *minutes = total_seconds / 60;
-
-        *seconds = 0;
-    }
-    if( *minutes > 59 )
-    {
-        *hours = *minutes / 60;
-        if( *minutes % 60 )
-        {
-            *minutes = *minutes - ( *hours * 60 );
-        }
-        else
-        {
-            *minutes = 0;
-        }
-    }
+    *hours = (int) ( total_seconds / 3600 );
+    *minutes = (int) ( ( total_seconds % 3600 ) / 60 );
+    *seconds = (int) ( total_seconds % 60 );
 }
 
+/* Used for ATA and NVMe secure erase standalone functions. */
 void calculate_duration_string( nwipe_context_t* ctx )
 {
     int hours = 0;
@@ -226,13 +198,11 @@ void calculate_duration_string( nwipe_context_t* ctx )
     int seconds = 0;
     u64 total_duration_seconds;
 
-    /* get current time at the end of the wipe in seconds since epoch  */
-    time( &ctx->end_time );
+    /* Record end date/time and elapsed duration; recalculates the start date/time and
+     * logs a warning if the system clock was changed during the erase. */
+    nwipe_finalise_times( ctx );
 
-    /* Calculate duration of wipe in seconds */
-    ctx->duration = ctx->end_time - ctx->start_time;
-
-    total_duration_seconds = (u64) ctx->duration;
+    total_duration_seconds = (u64) ctx->exact_duration;
 
     /* Convert binary seconds into three binary variables, hours, minutes and seconds */
     convert_seconds_to_hours_minutes_seconds( total_duration_seconds, &hours, &minutes, &seconds );
@@ -240,6 +210,130 @@ void calculate_duration_string( nwipe_context_t* ctx )
     /* write the duration string to the drive context for later use by create_pdf() */
     snprintf( ctx->duration_str, sizeof( ctx->duration_str ), "%02i:%02i:%02i", hours, minutes, seconds );
 }
+
+/*
+ * Difference end - start in seconds, with fraction. Both timespecs must come
+ * from the same clock. The result is negative if end is earlier than start.
+ */
+static double nwipe_timespec_diff_seconds_f( const struct timespec* end, const struct timespec* start )
+{
+    return (double) ( end->tv_sec - start->tv_sec ) + (double) ( end->tv_nsec - start->tv_nsec ) / 1000000000.0;
+} /* nwipe_timespec_diff_seconds_f */
+
+/*
+ * Current time on the monotonic clock in whole seconds. Use for intervals,
+ * timeouts and rate calculations only. It has no relation to the calendar date,
+ * so it must not be shown to the user as a date/time or passed to localtime().
+ */
+time_t nwipe_monotonic_now_seconds( void )
+{
+    struct timespec ts;
+
+    clock_gettime( NWIPE_ELAPSED_CLOCK, &ts );
+    return (time_t) ts.tv_sec;
+} /* nwipe_monotonic_now_seconds */
+
+/*
+ * Current time on the monotonic clock in nanoseconds. Only meaningful as a
+ * difference between two calls, or as a varying value (e.g. for a seed);
+ * not a date/time and must not be shown to the user or passed to localtime().
+ */
+uint64_t nwipe_monotonic_now_nanoseconds( void )
+{
+    struct timespec ts;
+
+    clock_gettime( NWIPE_ELAPSED_CLOCK, &ts );
+    return (uint64_t) ts.tv_sec * 1000000000ULL + (uint64_t) ts.tv_nsec;
+} /* nwipe_monotonic_now_nanoseconds */
+
+/*
+ * Current time on the monotonic clock in seconds with fraction. Only meaningful
+ * as a difference between two calls (e.g. now - t0) for timing intervals; not a
+ * date/time and must not be shown to the user or passed to localtime().
+ */
+double nwipe_monotonic_now_seconds_f( void )
+{
+    return (double) nwipe_monotonic_now_nanoseconds() / 1000000000.0;
+} /* nwipe_monotonic_now_seconds_f */
+
+/*
+ * Seconds (with fraction) elapsed on NWIPE_ELAPSED_CLOCK since *start.
+ */
+double nwipe_monotonic_elapsed_seconds_f( const struct timespec* start )
+{
+    struct timespec now;
+
+    clock_gettime( NWIPE_ELAPSED_CLOCK, &now );
+    return nwipe_timespec_diff_seconds_f( &now, start );
+} /* nwipe_monotonic_elapsed_seconds_f */
+
+/*
+ * Record the start of a wipe: start_wall/start_time from the system clock and
+ * start_clock from NWIPE_ELAPSED_CLOCK (monotonic, unaffected by wall clock).
+ */
+void nwipe_record_start_times( nwipe_context_t* c )
+{
+    clock_gettime( CLOCK_REALTIME, &c->start_wall ); /* wallclock-diff-ok: clock-change detection */
+    clock_gettime( NWIPE_ELAPSED_CLOCK, &c->start_clock );
+    c->start_time = c->start_wall.tv_sec;
+} /* nwipe_record_start_times */
+
+/*
+ * Record the end of a wipe: end_time from the system clock, end_clock, and the
+ * elapsed duration/exact_duration from NWIPE_ELAPSED_CLOCK (monotonic,
+ * unaffected by wall clock).
+ *
+ * Detects a change of the system clock during the wipe by comparing the elapsed
+ * time on the system clock with the elapsed time on NWIPE_ELAPSED_CLOCK. Gradual
+ * NTP rate corrections apply to both clocks equally and are not counted; only a
+ * step (NTP step, hwclock, date -s) is. If the system clock changed by at least
+ * NWIPE_CLOCK_CHANGE_THRESHOLD seconds, start_time is recalculated as end time
+ * minus the elapsed time, so that the start/end times and the duration on the
+ * report agree, and a warning saying so is written to the log.
+ */
+void nwipe_finalise_times( nwipe_context_t* c )
+{
+    struct timespec end_wall;
+    struct tm tm_buf;
+    char recorded_str[32];
+    char calculated_str[32];
+    double clock_change;
+    time_t recorded_start;
+
+    clock_gettime( CLOCK_REALTIME, &end_wall ); /* wallclock-diff-ok: clock-change detection */
+    clock_gettime( NWIPE_ELAPSED_CLOCK, &c->end_clock );
+
+    c->start_time_calculated = 0;
+    c->end_time = end_wall.tv_sec;
+    c->exact_duration = nwipe_timespec_diff_seconds_f( &c->end_clock, &c->start_clock );
+
+    /* Elapsed time on the system clock minus the real elapsed time = how far the system
+     * clock was stepped during the wipe (positive = forward, negative = back). */
+    clock_change = nwipe_timespec_diff_seconds_f( &end_wall, &c->start_wall ) - c->exact_duration;
+
+    if( clock_change >= NWIPE_CLOCK_CHANGE_THRESHOLD || clock_change <= -NWIPE_CLOCK_CHANGE_THRESHOLD )
+    {
+        recorded_start = c->start_time;
+
+        /* Start = end - elapsed, rounded down to whole seconds like end_time */
+        c->start_time =
+            (time_t) ( (double) end_wall.tv_sec + (double) end_wall.tv_nsec / 1000000000.0 - c->exact_duration );
+        c->start_time_calculated = 1;
+
+        strftime( recorded_str, sizeof( recorded_str ), "%Y/%m/%d %H:%M:%S", localtime_r( &recorded_start, &tm_buf ) );
+        strftime(
+            calculated_str, sizeof( calculated_str ), "%Y/%m/%d %H:%M:%S", localtime_r( &c->start_time, &tm_buf ) );
+
+        nwipe_log( NWIPE_LOG_WARNING,
+                   "System clock was changed by %+.0f seconds during the wipe of %s. "
+                   "Start time on the report is calculated as end time minus elapsed time: %s "
+                   "(system clock read %s at the start).",
+                   clock_change,
+                   c->device_name,
+                   calculated_str,
+                   recorded_str );
+    }
+} /* nwipe_finalise_times */
 
 int nwipe_strip_path( char* output, char* input )
 {
@@ -327,7 +421,6 @@ int read_system_datetime( char* year, char* month, char* day, char* hours, char*
      * -1 = Failure, see nwipe log for detail.
      */
     FILE* fp;
-    int r;  // A result buffer.
     int idx;  // general index
     int status = 0;
 
@@ -364,7 +457,7 @@ int read_system_datetime( char* year, char* month, char* day, char* hours, char*
             }
             year[idx] = 0; /* terminate the string */
         }
-        r = pclose( fp );
+        pclose( fp );
     }
 
     /**
@@ -392,7 +485,7 @@ int read_system_datetime( char* year, char* month, char* day, char* hours, char*
                     /* if we haven't reached the correct number of digits due to invalid data, log error */
                     month[++idx] = 0; /* terminate the string, prior to using in nwipe_log */
                     nwipe_log( NWIPE_LOG_ERROR,
-                               "Obtained system month using command = date +%m, but result appears invalid = %s",
+                               "Obtained system month using command = date +%%m, but result appears invalid = %s",
                                month );
                     status = -1;
                     break;
@@ -400,7 +493,7 @@ int read_system_datetime( char* year, char* month, char* day, char* hours, char*
             }
             month[idx] = 0; /* terminate the string */
         }
-        r = pclose( fp );
+        pclose( fp );
     }
 
     /**
@@ -436,7 +529,7 @@ int read_system_datetime( char* year, char* month, char* day, char* hours, char*
             }
             day[idx] = 0; /* terminate the string */
         }
-        r = pclose( fp );
+        pclose( fp );
     }
 
     /**
@@ -473,7 +566,7 @@ int read_system_datetime( char* year, char* month, char* day, char* hours, char*
             }
             hours[idx] = 0; /* terminate the string */
         }
-        r = pclose( fp );
+        pclose( fp );
     }
 
     /**
@@ -510,7 +603,7 @@ int read_system_datetime( char* year, char* month, char* day, char* hours, char*
             }
             minutes[idx] = 0; /* terminate the string */
         }
-        r = pclose( fp );
+        pclose( fp );
     }
 
     /**
@@ -547,7 +640,7 @@ int read_system_datetime( char* year, char* month, char* day, char* hours, char*
             }
             seconds[idx] = 0; /* terminate the string */
         }
-        r = pclose( fp );
+        pclose( fp );
     }
 
     return status;
@@ -673,7 +766,7 @@ void fix_endian_model_names( char* model )
     tmp_string = calloc( length + 1, 1 );
     model_lower_case = calloc( length + 1, 1 );
 
-    strncpy( model_lower_case, model, length );
+    memcpy( model_lower_case, model, length );
     model_lower_case[length] = 0; /* makesure it's terminated */
     strlower( model_lower_case ); /* convert to lower case for comparison */
 
@@ -744,7 +837,7 @@ void fix_endian_model_names( char* model )
 
     if( swap_endian_flag == 1 )
     {
-        while( model[idx] != 0 && idx < length )
+        while( model[idx] != 0 && (unsigned int) idx < length )
         {
             if( model[idx + 1] != 0 )
             {
@@ -769,7 +862,7 @@ void fix_endian_model_names( char* model )
         }
 
         tmp_string[length] = 0; /* terminate */
-        strncpy( model, tmp_string, length );
+        memcpy( model, tmp_string, length );
         model[length] = 0; /* terminate */
     }
     free( tmp_string );
@@ -822,15 +915,17 @@ int get_device_uuid( const char* device_path, char* uuid_buf )
 
         // Construct full path (readlink gives a relative path, usually "../../sda1")
         char full_path[PATH_MAX + strlen( uuid_dir ) + 1];
+        char canonical_path[PATH_MAX];
         if( resolved_path[0] != '/' )
         {
             // Resolve relative symlink path
             snprintf( full_path, sizeof( full_path ), "%s/%s", uuid_dir, resolved_path );
-            if( realpath( full_path, full_path ) == NULL )
+            if( realpath( full_path, canonical_path ) == NULL )
             {
                 closedir( dir );
                 return -1;
             }
+            snprintf( full_path, sizeof( full_path ), "%s", canonical_path );
         }
         else
         {

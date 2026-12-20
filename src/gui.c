@@ -28,20 +28,8 @@
  *   and things like ncurses libmenu are not worth the storage overhead.
  *
  */
-#ifdef HAVE_CONFIG_H
-#include <config.h> /* HAVE_LIBNVME */
-#endif
-
-#ifndef _DEFAULT_SOURCE
-#define _DEFAULT_SOURCE
-#endif
 
 #include <time.h>
-
-#ifndef _POSIX_SOURCE
-#define _POSIX_SOURCE
-#endif
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <ncurses.h>
@@ -239,17 +227,10 @@ static void nwipe_gui_draw_acs_prefix( WINDOW* w, int y, int x )
     mvwaddch( w, y, x + 3, ' ' );
 }
 
-static double nwipe_gui_monotonic_seconds( void )
-{
-    struct timespec ts;
-    clock_gettime( CLOCK_MONOTONIC, &ts );
-    return (double) ts.tv_sec + (double) ts.tv_nsec / 1000000000.0;
-}
-
 /* Simple deterministic seed for benchmarking (no external deps). */
 static void nwipe_gui_make_bench_seed( unsigned char* seed, size_t len )
 {
-    unsigned long t = (unsigned long) time( NULL );
+    unsigned long t = (unsigned long) nwipe_monotonic_now_nanoseconds();
     unsigned long x = ( t ^ 0xA5A5A5A5UL ) + (unsigned long) (uintptr_t) seed;
 
     for( size_t i = 0; i < len; i++ )
@@ -314,7 +295,7 @@ static void nwipe_gui_bench_one_prng( const nwipe_prng_t* prng,
         return;
     }
 
-    const double t0 = nwipe_gui_monotonic_seconds();
+    const double t0 = nwipe_monotonic_now_seconds_f();
     double now = t0;
 
     while( ( now - t0 ) < target_seconds )
@@ -327,7 +308,7 @@ static void nwipe_gui_bench_one_prng( const nwipe_prng_t* prng,
         }
 
         out->bytes += (unsigned long long) io_block;
-        now = nwipe_gui_monotonic_seconds();
+        now = nwipe_monotonic_now_seconds_f();
     }
 
     out->seconds = now - t0;
@@ -888,8 +869,7 @@ void nwipe_gui_benchmark_prng( void )
     {
         nwipe_gui_create_all_windows_on_terminal_resize( 0, selection_footer_benchmark, "" );
 
-        int wlines, wcols;
-        getmaxyx( main_window, wlines, wcols );
+        int wlines = getmaxy( main_window );
 
         werase( main_window );
         box( main_window, 0, 0 );
@@ -1282,7 +1262,7 @@ void nwipe_gui_select( int count, nwipe_context_t** c )
     stdscr_lines_previous = stdscr_lines;
     stdscr_cols_previous = stdscr_cols;
 
-    time_t temperature_check_time = time( NULL );
+    time_t temperature_check_time = nwipe_monotonic_now_seconds();
 
     /* Used in the selection loop to trap a failure of the timeout(), getch() mechanism to block for the designated
      * period */
@@ -1507,7 +1487,7 @@ void nwipe_gui_select( int count, nwipe_context_t** c )
                 /* print the drive model and serial number */
                 wprintw( main_window, " %s/%s", c[i + offset]->device_model, c[i + offset]->device_serial_no );
 
-                if( c[i + offset]->HPA_toggle_time + 1 < time( NULL ) )
+                if( c[i + offset]->HPA_toggle_time + 1 < nwipe_monotonic_now_seconds() )
                 {
                     switch( c[i + offset]->HPA_display_toggle_state )
                     {
@@ -1519,7 +1499,7 @@ void nwipe_gui_select( int count, nwipe_context_t** c )
                             c[i + offset]->HPA_display_toggle_state = 0;
                             break;
                     }
-                    c[i + offset]->HPA_toggle_time = time( NULL );
+                    c[i + offset]->HPA_toggle_time = nwipe_monotonic_now_seconds();
                 }
             }
             else
@@ -1596,7 +1576,7 @@ void nwipe_gui_select( int count, nwipe_context_t** c )
         /* Initialise the iteration counter */
         iteration_counter = 0;
 
-        previous_iteration_timestamp = time( NULL );
+        previous_iteration_timestamp = nwipe_monotonic_now_seconds();
 
         /* Calculate Maximum allowed iterations per second */
         expected_iterations = ( 1000 / GETCH_BLOCK_MS ) * 8;
@@ -1633,7 +1613,7 @@ void nwipe_gui_select( int count, nwipe_context_t** c )
 
             iteration_counter++;
 
-            if( previous_iteration_timestamp == time( NULL ) )
+            if( previous_iteration_timestamp == nwipe_monotonic_now_seconds() )
             {
                 if( iteration_counter > expected_iterations )
                 {
@@ -1648,7 +1628,7 @@ void nwipe_gui_select( int count, nwipe_context_t** c )
             {
                 /* new second, so reset counter */
                 iteration_counter = 0;
-                previous_iteration_timestamp = time( NULL );
+                previous_iteration_timestamp = nwipe_monotonic_now_seconds();
             }
 
             /* We don't necessarily use all of these. For future reference these are some CTRL+key values
@@ -2103,9 +2083,9 @@ void nwipe_gui_select( int count, nwipe_context_t** c )
              * so that the drive temperatures are updated and also the line toggle that
              * occurs with the HPA status and the drive size & temperature.
              */
-            if( time( NULL ) > ( temperature_check_time + 1 ) )
+            if( nwipe_monotonic_now_seconds() > ( temperature_check_time + 1 ) )
             {
-                temperature_check_time = time( NULL );
+                temperature_check_time = nwipe_monotonic_now_seconds();
                 validkeyhit = 1;
             }
 
@@ -2868,9 +2848,6 @@ void nwipe_gui_verify( void )
     /* The first tabstop. */
     const int tab1 = 2;
 
-    /* The second tabstop. */
-    const int tab2 = 30;
-
     /* Set the initial focus. */
     int focus = nwipe_options.verify;
 
@@ -3041,114 +3018,6 @@ static nwipe_context_t* nwipe_gui_find_parent_disk( int count, nwipe_context_t**
     return cur; /* fallback */
 }
 
-static void nwipe_gui_tail_truncate( const char* in, char* out, size_t outsz, int maxw )
-{
-    if( !out || outsz == 0 )
-        return;
-
-    out[0] = '\0';
-
-    if( !in )
-    {
-        return;
-    }
-
-    int len = (int) strlen( in );
-    if( maxw <= 0 )
-    {
-        return;
-    }
-
-    if( len <= maxw )
-    {
-        snprintf( out, outsz, "%s", in );
-        return;
-    }
-
-    /* keep tail, prefix with "..." */
-    int keep = maxw - 3;
-    if( keep < 1 )
-    {
-        snprintf( out, outsz, "..." );
-        return;
-    }
-
-    const char* tail = in + ( len - keep );
-    snprintf( out, outsz, "...%s", tail );
-}
-
-static void nwipe_gui_format_topology_line( const char* sysfs_target, const char* blockname, char* out, size_t outsz )
-{
-    if( !out || outsz == 0 )
-        return;
-
-    out[0] = '\0';
-
-    if( !sysfs_target || sysfs_target[0] == '\0' )
-    {
-        snprintf( out, outsz, "Topo: (unknown)" );
-        return;
-    }
-
-    int is_usb = ( strstr( sysfs_target, "/usb" ) != NULL );
-
-    /* PCI BDF like 0000:03:00.0 */
-    char pcie[32] = { 0 };
-    {
-        const char* q = strstr( sysfs_target, "0000:" );
-        if( q )
-        {
-            size_t n = 0;
-            while( q[n] && q[n] != '/' && n < sizeof( pcie ) - 1 )
-                n++;
-            memcpy( pcie, q, n );
-            pcie[n] = '\0';
-        }
-    }
-
-    if( is_usb )
-    {
-        /* show USB hop tokens like "2-1", "2-1.3" */
-        char hops[128] = { 0 };
-        char tmp[512];
-        strncpy( tmp, sysfs_target, sizeof( tmp ) - 1 );
-        tmp[sizeof( tmp ) - 1] = '\0';
-
-        char* save = NULL;
-        char* tok = strtok_r( tmp, "/", &save );
-        while( tok )
-        {
-            if( tok[0] >= '0' && tok[0] <= '9' && strchr( tok, '-' ) )
-            {
-                if( hops[0] )
-                    strncat( hops, " → ", sizeof( hops ) - strlen( hops ) - 1 );
-                strncat( hops, tok, sizeof( hops ) - strlen( hops ) - 1 );
-            }
-            tok = strtok_r( NULL, "/", &save );
-        }
-
-        snprintf( out, outsz, "Topo: USB %s → %s", hops[0] ? hops : "(bus)", blockname ? blockname : "disk" );
-        return;
-    }
-
-    if( strstr( sysfs_target, "/nvme" ) != NULL )
-    {
-        if( pcie[0] )
-            snprintf( out, outsz, "Topo: PCIe %s → NVMe → %s", pcie, blockname ? blockname : "disk" );
-        else
-            snprintf( out, outsz, "Topo: NVMe → %s", blockname ? blockname : "disk" );
-        return;
-    }
-
-    if( pcie[0] )
-    {
-        snprintf( out, outsz, "Topo: PCIe %s → ATA/SCSI → %s", pcie, blockname ? blockname : "disk" );
-        return;
-    }
-
-    snprintf( out, outsz, "Topo: %s", blockname ? blockname : "disk" );
-}
-
 void nwipe_gui_view_device( int count, nwipe_context_t** c, int focus )
 {
     extern int terminate_signal;
@@ -3243,9 +3112,6 @@ void nwipe_gui_noblank( void )
 
     /* The first tabstop. */
     const int tab1 = 2;
-
-    /* The second tabstop. */
-    const int tab2 = 40;
 
     /* Set the initial focus. */
     int focus = nwipe_options.noblank;
@@ -5357,7 +5223,7 @@ void nwipe_gui_list( int count, char* window_title, char** list, int* selected_e
     stdscr_cols_previous = stdscr_cols;
 
     /* Used to refresh the window every second */
-    time_t check_time = time( NULL );
+    time_t check_time = nwipe_monotonic_now_seconds();
 
     /* Used in the selection loop to trap a failure of the timeout(), getch() mechanism to block for the designated
      * period */
@@ -5463,7 +5329,7 @@ void nwipe_gui_list( int count, char* window_title, char** list, int* selected_e
                 /* print a entry from the list, we need to process the string before display,
                  * removing the double quotes that are used in csv for identifying the start & end of a field.
                  */
-                if( ( display_line = calloc( sizeof( char ), strlen( list[i + offset] ) ) ) )
+                if( ( display_line = calloc( strlen( list[i + offset] ) + 1, sizeof( char ) ) ) )
                 {
                     idx = 0;
                     idx2 = 0;
@@ -5524,7 +5390,7 @@ void nwipe_gui_list( int count, char* window_title, char** list, int* selected_e
         /* Initialise the iteration counter */
         iteration_counter = 0;
 
-        previous_iteration_timestamp = time( NULL );
+        previous_iteration_timestamp = nwipe_monotonic_now_seconds();
 
         /* Calculate Maximum allowed iterations per second */
         expected_iterations = ( 1000 / GETCH_BLOCK_MS ) * 8;
@@ -5561,7 +5427,7 @@ void nwipe_gui_list( int count, char* window_title, char** list, int* selected_e
 
             iteration_counter++;
 
-            if( previous_iteration_timestamp == time( NULL ) )
+            if( previous_iteration_timestamp == nwipe_monotonic_now_seconds() )
             {
                 if( iteration_counter > expected_iterations )
                 {
@@ -5576,7 +5442,7 @@ void nwipe_gui_list( int count, char* window_title, char** list, int* selected_e
             {
                 /* new second, so reset counter */
                 iteration_counter = 0;
-                previous_iteration_timestamp = time( NULL );
+                previous_iteration_timestamp = nwipe_monotonic_now_seconds();
             }
 
             /* We don't necessarily use all of these. For future reference these are some CTRL+key values
@@ -5666,9 +5532,9 @@ void nwipe_gui_list( int count, char* window_title, char** list, int* selected_e
              * so that the drive temperatures are updated and also the line toggle that
              * occurs with the HPA status and the drive size & temperature.
              */
-            if( time( NULL ) > ( check_time + 1 ) )
+            if( nwipe_monotonic_now_seconds() > ( check_time + 1 ) )
             {
-                check_time = time( NULL );
+                check_time = nwipe_monotonic_now_seconds();
                 validkeyhit = 1;
             }
 
@@ -5695,9 +5561,6 @@ void nwipe_gui_add_customer( void )
     /* The first tabstop. */
     const int tab1 = 2;
 
-    /* The second tabstop. */
-    const int tab2 = 27;
-
     /* The currently selected method. */
     int focus = 0;
 
@@ -5719,7 +5582,6 @@ void nwipe_gui_add_customer( void )
     int yes_no = NO;
 
     /* variables used by libconfig for extracting data from nwipe.conf */
-    config_setting_t* setting;
     // const char *business_name, *business_address, *contact_name, *contact_phone, *op_tech_name;
     extern config_t nwipe_cfg;
 
@@ -6352,13 +6214,12 @@ void nwipe_gui_preview_org_customer( int mode )
     char output_str[FIELD_LENGTH];
 
     /* Window dimensions */
-    int wlines;
     int wcols;
 
     /* variables used by libconfig for extracting data from nwipe.conf */
     config_setting_t* setting;
     const char *business_name, *business_address, *contact_name, *contact_phone, *op_tech_name, *user_defined_tag;
-    const char *customer_name, *customer_address, *customer_contact_name, *customer_contact_phone;
+    const char *customer_name, *customer_address;
     extern config_t nwipe_cfg;
 
     do
@@ -6384,7 +6245,7 @@ void nwipe_gui_preview_org_customer( int mode )
             wrefresh( footer_window );
 
             /* Determine size of window */
-            getmaxyx( main_window, wlines, wcols );
+            wcols = getmaxx( main_window );
 
             /* Initialize the working row. */
             yy = 2;
@@ -6548,7 +6409,7 @@ void nwipe_gui_preview_org_customer( int mode )
             /*******************************
              * Retrieve system date and time
              */
-            time( &t );
+            time( &t ); /* wallclock-ok: date display */
             mvwprintw( main_window, 15, tab2, ": %s", ctime( &t ) );
 
             /* ************
@@ -6699,9 +6560,6 @@ void nwipe_gui_set_date_time( void )
     /* The first tabstop. */
     const int tab1 = 2;
 
-    /* The second tabstop. */
-    const int tab2 = 27;
-
     /* The currently selected method. */
     int focus = 0;
 
@@ -6712,10 +6570,6 @@ void nwipe_gui_set_date_time( void )
     int keystroke;
 
     time_t t;
-
-    /* Window dimensions */
-    int wlines;
-    int wcols;
 
     extern config_t nwipe_cfg;
 
@@ -6732,9 +6586,6 @@ void nwipe_gui_set_date_time( void )
             werase( main_window );
 
             nwipe_gui_create_all_windows_on_terminal_resize( 0, selection_footer_config, "" );
-
-            /* Determine size of window */
-            getmaxyx( main_window, wlines, wcols );
 
             /* Initialize the working row. */
             yy = 4;
@@ -6769,7 +6620,7 @@ void nwipe_gui_set_date_time( void )
             /*******************************
              * Retrieve system date and time
              */
-            time( &t );
+            time( &t ); /* wallclock-ok: date display */
             mvwprintw( main_window, 2, tab1, "%s", ctime( &t ) );
 
             /* ************
@@ -7025,7 +6876,7 @@ void nwipe_gui_set_system_year( void )
         nwipe_log( NWIPE_LOG_ERROR, "func:read_system_datetime failed, see previous messages for detail" );
     }
 
-    strncpy( year, date_buffer, 4 );
+    snprintf( year, sizeof( year ), "%.4s", date_buffer );
 
     status = write_system_datetime( year, month, day, hours, minutes, seconds );
     if( status != 0 )
@@ -7177,7 +7028,7 @@ void nwipe_gui_set_system_month( void )
         nwipe_log( NWIPE_LOG_ERROR, "func:read_system_datetime failed, see previous messages for detail" );
     }
 
-    strncpy( month, date_buffer, 2 );
+    snprintf( month, sizeof( month ), "%.2s", date_buffer );
 
     status = write_system_datetime( year, month, day, hours, minutes, seconds );
     if( status != 0 )
@@ -7331,7 +7182,7 @@ void nwipe_gui_set_system_day( void )
         nwipe_log( NWIPE_LOG_ERROR, "func:read_system_datetime failed, see previous messages for detail" );
     }
 
-    strncpy( day, date_buffer, 2 );
+    snprintf( day, sizeof( day ), "%.2s", date_buffer );
 
     status = write_system_datetime( year, month, day, hours, minutes, seconds );
     if( status != 0 )
@@ -7483,7 +7334,7 @@ void nwipe_gui_set_system_hour( void )
         nwipe_log( NWIPE_LOG_ERROR, "func:read_system_datetime failed, see previous messages for detail" );
     }
 
-    strncpy( hours, date_buffer, 2 );
+    snprintf( hours, sizeof( hours ), "%.2s", date_buffer );
 
     status = write_system_datetime( year, month, day, hours, minutes, seconds );
     if( status != 0 )
@@ -7635,7 +7486,7 @@ void nwipe_gui_set_system_minute( void )
         nwipe_log( NWIPE_LOG_ERROR, "func:read_system_datetime failed, see previous messages for detail" );
     }
 
-    strncpy( minutes, date_buffer, 2 );
+    snprintf( minutes, sizeof( minutes ), "%.2s", date_buffer );
 
     status = write_system_datetime( year, month, day, hours, minutes, seconds );
     if( status != 0 )
@@ -7729,8 +7580,9 @@ void* nwipe_gui_status( void* ptr )
     /* Spinner character */
     char spinner_string[2];
 
-    /* throughput switch count, when to switch between average and instantaneous */
-    size_t switch_count = 0;
+    /* When set, show the instantaneous throughput instead of the average. Toggled
+     * every THROUGHPUT_TOGGLE_SECONDS, once per screen refresh, so all drives agree. */
+    int show_instantaneous = 0;
 
     /* Create the finish message, this changes based on whether PDF creation is enabled
      * and whether a logfile has been specified
@@ -7779,17 +7631,22 @@ void* nwipe_gui_status( void* ptr )
         }
     }
 
-    /* We count time from when this function is first called. */
+    /*
+     * We count time from when this function is first called.
+     * Monotonic clock, so that a change of the system clock (NTP, ...)
+     * cannot make the runtime jump.
+     */
     static time_t nwipe_time_start = 0;
 
     /* Whether the screen has been blanked by the user. */
     static int nwipe_gui_blank = 0;
 
-    /* The current time. */
-    time_t nwipe_time_now;
+    /* The current time; also using the monotonic clock, so that a change of the
+     * system clock (NTP, ...) cannot make the runtime jump. */
+    time_t nwipe_time_now = nwipe_monotonic_now_seconds();
 
     /* The time when all wipes ended */
-    time_t nwipe_time_stopped;
+    time_t nwipe_time_stopped = nwipe_time_now;
 
     /* The index of the element that is visible in the first slot. */
     static int offset;
@@ -7830,10 +7687,6 @@ void* nwipe_gui_status( void* ptr )
     int nwipe_mm;
     int nwipe_ss;
 
-    struct timespec tim, tim2;
-    tim.tv_sec = 0;
-    tim.tv_nsec = 100000000L; /* sleep for 0.1 seconds */
-
     /* Throughput variables */
     u64 nwipe_throughput;
 
@@ -7849,7 +7702,7 @@ void* nwipe_gui_status( void* ptr )
      * period, initialise the counter */
     int iteration_counter = 0;
 
-    time_t previous_iteration_timestamp = time( NULL );
+    time_t previous_iteration_timestamp = nwipe_monotonic_now_seconds();
 
     /* Calculate Maximum allowed iterations per second (typically 20), which is double the expected iterations
      * (typically 10) */
@@ -7858,7 +7711,7 @@ void* nwipe_gui_status( void* ptr )
     if( nwipe_time_start == 0 )
     {
         /* This is the first time that we have been called. */
-        nwipe_time_start = time( NULL ) - 1;
+        nwipe_time_start = nwipe_monotonic_now_seconds() - 1;
     }
 
     nwipe_gui_amend_footer_window( *p_end_wipe_footer, "" );
@@ -7890,7 +7743,7 @@ void* nwipe_gui_status( void* ptr )
          * detect that speed increase here and therefore close down nwipe. This doesn't affect the use of the tmux
          * terminal by which you can detach and reattach to running nwipe processes. tmux still works correctly.
          */
-        if( previous_iteration_timestamp == time( NULL ) )
+        if( previous_iteration_timestamp == nwipe_monotonic_now_seconds() )
         {
             if( iteration_counter > expected_iterations )
             {
@@ -7905,13 +7758,13 @@ void* nwipe_gui_status( void* ptr )
         {
             /* new second, so reset counter */
             iteration_counter = 0;
-            previous_iteration_timestamp = time( NULL );
+            previous_iteration_timestamp = nwipe_monotonic_now_seconds();
         }
 
         /* Get the current time. */
         if( nwipe_active && terminate_signal != 1 )
         {
-            nwipe_time_now = time( NULL );
+            nwipe_time_now = nwipe_monotonic_now_seconds();
             nwipe_time_stopped = nwipe_time_now;
         }
         else
@@ -8123,6 +7976,10 @@ void* nwipe_gui_status( void* ptr )
             /* Only print the stats if the user hasn't blanked the screen */
             if( nwipe_gui_blank == 0 )
             {
+                /* Decide once per refresh (not per drive) which throughput to show.
+                 * Time based, so the period doesn't depend on the number of drives,
+                 * the refresh rate or key presses ending halfdelay() early. */
+                show_instantaneous = ( nwipe_monotonic_now_seconds() / THROUGHPUT_TOGGLE_SECONDS ) & 1;
 
                 /* Print information for the user. */
                 for( i = offset; i < offset + slots && i < count; i++ )
@@ -8157,7 +8014,7 @@ void* nwipe_gui_status( void* ptr )
                     {
                         if( c[i]->result == 0 ) /* Success */
                         {
-                            mvwprintw( main_window, yy++, 4, "[%05.2f%% complete, SUCCESS! ", c[i]->round_percent );
+                            mvwprintw( main_window, yy++, 4, "[%05.2f%% complete, SUCCESS!] ", c[i]->round_percent );
                         }
                         else if( c[i]->signal ) /* Signal received */
                         {
@@ -8255,16 +8112,16 @@ void* nwipe_gui_status( void* ptr )
                     if( c[i]->wipe_status == 1 || nwipe_options.method == &nwipe_verify_zero
                         || nwipe_options.method == &nwipe_verify_one || c[i]->result == 0 )
                     {
-                        if( switch_count > 48 )
+                        /* Only alternate while the drive is actually wiping; once finished the
+                         * instantaneous value is just the last 10 s sample, so stick to the average. */
+                        if( show_instantaneous && c[i]->wipe_status == 1 )
                         {
                             /* Determine throughput nomenclature for instantaneous disk throughput
                              * and output the drives throughput to GUI */
-                            Determine_C_B_nomenclature(
-                                c[i]->throughput_instantaneous, nomenclature_result_str, NOMENCLATURE_RESULT_STR_SIZE );
+                            Determine_C_B_nomenclature( (u64) c[i]->throughput_instantaneous,
+                                                        nomenclature_result_str,
+                                                        NOMENCLATURE_RESULT_STR_SIZE );
                             wprintw( main_window, "[%s/s inst.]", nomenclature_result_str );
-                            switch_count++;
-                            if( switch_count > 96 )
-                                switch_count = 0;
                         }
                         else
                         {
@@ -8273,7 +8130,6 @@ void* nwipe_gui_status( void* ptr )
                             Determine_C_B_nomenclature(
                                 c[i]->throughput, nomenclature_result_str, NOMENCLATURE_RESULT_STR_SIZE );
                             wprintw( main_window, "[%s/s avg. ]", nomenclature_result_str );
-                            switch_count++;
                         }
                     }
                     else
@@ -8426,6 +8282,7 @@ void* nwipe_gui_status( void* ptr )
 
     return NULL;
 } /* nwipe_gui_status */
+
 int compute_stats( void* ptr )
 {
     nwipe_thread_data_ptr_t* nwipe_thread_data_ptr;
@@ -8441,7 +8298,12 @@ int compute_stats( void* ptr )
     int nwipe_active = 0;
     int i;
 
-    time_t nwipe_time_now = time( NULL );
+    /*
+     * Monotonic: feeds the speedring (throughput/ETA).
+     * With time(), setting the system clock back would stall the speedring
+     * until the clock caught up again.
+     */
+    time_t nwipe_time_now = nwipe_monotonic_now_seconds();
 
     nwipe_misc_thread_data->throughput = 0;
     nwipe_misc_thread_data->maxeta = 0;
@@ -8474,7 +8336,7 @@ int compute_stats( void* ptr )
                 {
                     c[i]->eta = ( c[i]->round_size - c[i]->round_done ) / c[i]->throughput;
 
-                    if( c[i]->eta > nwipe_misc_thread_data->maxeta )
+                    if( c[i]->eta > (u64) nwipe_misc_thread_data->maxeta )
                     {
                         nwipe_misc_thread_data->maxeta = c[i]->eta;
                     }
@@ -8608,8 +8470,15 @@ int compute_stats( void* ptr )
             }
             /* ====================================================================== */
 
-            /* Calculate the average throughput */
-            c[i]->throughput = (double) c[i]->round_done / (double) difftime( nwipe_time_now, c[i]->start_time );
+            /* Calculate the average throughput since the start of the wipe, on the monotonic clock.
+             * Guard against a zero elapsed time right after the start (division by zero). */
+            {
+                double elapsed = nwipe_monotonic_elapsed_seconds_f( &c[i]->start_clock );
+                if( elapsed > 0.0 )
+                {
+                    c[i]->throughput = (double) c[i]->round_done / elapsed;
+                }
+            }
         }
 
         /* Update the percentage value. */
@@ -8700,7 +8569,7 @@ int spinner( nwipe_context_t** ptr, int device_idx )
     c = ptr;
 
     /* The spinner characters |/-\|/-\ */
-    char sc[9] = "|/-\\|/-\\/";
+    static const char sc[] = "|/-\\|/-\\";
 
     /* Check sanity of index */
     if( c[device_idx]->spinner_idx < 0 || c[device_idx]->spinner_idx > 7 )
