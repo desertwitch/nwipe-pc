@@ -50,8 +50,6 @@ void customer_processes( int mode )
     int list_idx;
     int current_list_size;
 
-    size_t result_size;
-
     extern char nwipe_customers_file[];
 
     /* Determine size of customers.csv file */
@@ -75,13 +73,22 @@ void customer_processes( int mode )
     if( ( fptr = fopen( nwipe_customers_file, "rb" ) ) == NULL )
     {
         nwipe_log( NWIPE_LOG_ERROR, "Unable to open %s", nwipe_customers_file );
+        free( raw_buffer );
         free( buffer );
-        free( *list );
+        free( list );
         return;
     }
 
     /* Read the customers.csv file and populate the list array with the data */
-    result_size = fread( raw_buffer, size, 1, fptr );
+    if( size > 0 && fread( raw_buffer, size, 1, fptr ) != 1 )
+    {
+        nwipe_log( NWIPE_LOG_ERROR, "Unable to read %s", nwipe_customers_file );
+        fclose( fptr );
+        free( raw_buffer );
+        free( buffer );
+        free( list );
+        return;
+    }
 
     fclose( fptr );
 
@@ -172,6 +179,7 @@ void customer_processes( int mode )
 
     free( raw_buffer );
     free( buffer );
+    free( list );
 }
 
 void select_customers( int count, char** customer_list_array )
@@ -290,7 +298,7 @@ void write_customer_csv_entry( char* customer_name,
                         nwipe_log(
                             NWIPE_LOG_ERROR,
                             "func:nwipe_gui_add_customer:Error reading customers file, # bytes read not as expected "
-                            "%i bytes",
+                            "%zu bytes",
                             result_size );
                     }
                     else
@@ -450,7 +458,7 @@ void write_customer_csv_entry( char* customer_name,
                                 {
                                     nwipe_log(
                                         NWIPE_LOG_ERROR,
-                                        "func:write_customer_csv_entry:fwrite: Error result_size = %i not as expected",
+                                        "func:write_customer_csv_entry:fwrite: Error result_size = %zu not as expected",
                                         result_size );
                                 }
                                 else
@@ -513,7 +521,7 @@ void delete_customer_csv_entry( int* selected_entry )
     int linecount;
 
     /* General index variables */
-    int idx1, idx2, idx3;
+    int idx1, idx2;
 
     /* pointer to the buffer containing the existing customer file */
     char* customers_buffer = 0;
@@ -563,7 +571,7 @@ void delete_customer_csv_entry( int* selected_entry )
                     nwipe_log( NWIPE_LOG_ERROR,
                                "func:nwipe_gui_delete_customer_csv_entry:Error reading customers file, # elements read "
                                "not as expected "
-                               "%i elements",
+                               "%zu elements",
                                result_size );
                 }
                 else
@@ -665,7 +673,7 @@ void delete_customer_csv_entry( int* selected_entry )
                             {
                                 nwipe_log(
                                     NWIPE_LOG_ERROR,
-                                    "func:delete_customer_csv_entry:fwrite: Error result_size = %i not as expected",
+                                    "func:delete_customer_csv_entry:fwrite: Error result_size = %zu not as expected",
                                     result_size );
                             }
                             else
