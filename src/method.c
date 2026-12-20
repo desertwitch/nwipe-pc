@@ -1046,6 +1046,7 @@ void* nwipe_bmb( void* ptr )
     c->result = nwipe_runmethod( c, patterns );
 
     c->wipe_status = 0;
+
     /* Record the end date/time and elapsed duration. If the system clock was changed during
      * the wipe, the start date/time is recalculated and a warning is logged. */
     nwipe_finalise_times( c );
@@ -1076,11 +1077,8 @@ void* nwipe_unraid( void* ptr )
     nwipe_context_t* c;
     c = (nwipe_context_t*) ptr;
 
-    /* get current time at the start of the wipe in seconds since epoch  */
-    time( &c->start_time );
-
-    /* get the current time (high resolution, nanosecond or millsecond) */
-    clock_gettime( CLOCK_MONOTONIC, &c->start_clock );
+    /* Record the start date/time (wall clock) and the start of the elapsed-time clock */
+    nwipe_record_start_times( c );
 
     /* set wipe in progress flag for GUI */
     c->wipe_status = 1;
@@ -1096,19 +1094,9 @@ void* nwipe_unraid( void* ptr )
     /* Finished. Set the wipe_status flag so that the GUI knows */
     c->wipe_status = 0;
 
-    /* get current time at the end of the wipe  */
-    time( &c->end_time );
-
-    /* ----------------------------------------------- */
-    /* get current time at the end of the wipe (high resolution) nanosecond/millsecond
-     */
-    clock_gettime( CLOCK_MONOTONIC, &c->end_clock );
-    c->duration = c->end_time - c->start_time;  // Legacy integer fallback
-
-    // Calculate precision duration in seconds
-    double secs = (double) ( c->end_clock.tv_sec - c->start_clock.tv_sec );
-    double nsecs = (double) ( c->end_clock.tv_nsec - c->start_clock.tv_nsec ) / 1000000000.0;
-    c->exact_duration = secs + nsecs;
+    /* Record the end date/time and elapsed duration. If the system clock was changed during
+     * the wipe, the start date/time is recalculated and a warning is logged. */
+    nwipe_finalise_times( c );
 
     // Calculate real high-speed throughput instantly
     if( c->exact_duration > 0.0 )
