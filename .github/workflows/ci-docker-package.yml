@@ -1,4 +1,4 @@
-name: docker-package
+name: ci-docker-package
 
 on:
   workflow_dispatch:
