@@ -1,4 +1,3 @@
-#define _POSIX_C_SOURCE 200809L
 #include "pass_internal.h"
 
 int nwipe_unraid_signature( nwipe_context_t* c )
@@ -98,16 +97,7 @@ int nwipe_unraid_signature( nwipe_context_t* c )
     c->pass_done += (u64) r;
     c->round_done += (u64) r;
 
-    c->sync_status = 1;
-    r = fdatasync( c->device_fd );
-    c->sync_status = 0;
-
-    if( r != 0 )
-    {
-        nwipe_perror( errno, __FUNCTION__, "fdatasync" );
-        nwipe_log( NWIPE_LOG_WARNING, "Sync failed on '%s'", c->device_name );
-        c->fsyncdata_errors++;
-    }
+    nwipe_fdatasync( c, __FUNCTION__ );
 
     free( mbr );
 
@@ -209,16 +199,7 @@ int nwipe_unraid_signature_verify( nwipe_context_t* c )
         return -1;
     }
 
-    c->sync_status = 1;
-    r = fdatasync( c->device_fd );
-    c->sync_status = 0;
-
-    if( r != 0 )
-    {
-        nwipe_perror( errno, __FUNCTION__, "fdatasync" );
-        nwipe_log( NWIPE_LOG_WARNING, "Sync failed on '%s'", c->device_name );
-        c->fsyncdata_errors++;
-    }
+    nwipe_fdatasync( c, __FUNCTION__ );
 
     r = nwipe_read_with_retry( c, c->device_fd, b, c->device_io_block_size );
     if( r < 0 || (size_t) r != c->device_io_block_size )
