@@ -199,7 +199,9 @@ int nwipe_unraid_signature_verify( nwipe_context_t* c )
         return -1;
     }
 
+    /* Ensure all previous writes are on disk before we verify. */
     nwipe_fdatasync( c, __FUNCTION__ );
+    nwipe_drop_cache( c, __FUNCTION__ );
 
     r = nwipe_read_with_retry( c, c->device_fd, b, c->device_io_block_size );
     if( r < 0 || (size_t) r != c->device_io_block_size )
